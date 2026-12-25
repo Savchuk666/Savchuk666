@@ -51,7 +51,8 @@ class MarstekClient(
         val id = nextId.getAndIncrement()
         val payload = JSONObject().put("id", id).put("method", method).put("params", params)
             .toString().toByteArray()
-        openSocket().use { socket ->
+        // The screen and the service share the port, so only one may wait for answers.
+        synchronized(LOCK) { openSocket().use { socket ->
             repeat(attempts) {
                 socket.send(DatagramPacket(payload, payload.size, address, port))
                 val deadline = System.currentTimeMillis() + timeoutMs
@@ -65,7 +66,7 @@ class MarstekClient(
                     return json.optJSONObject("result") ?: continue
                 }
             }
-        }
+        } }
         throw SocketTimeoutException("Станція $host не відповідає")
     }
 
@@ -73,7 +74,7 @@ class MarstekClient(
         val payload = JSONObject().put("id", 0).put("method", "Marstek.GetDevice")
             .put("params", JSONObject().put("ble_mac", "0")).toString().toByteArray()
         val found = LinkedHashMap<String, Device>()
-        openSocket().use { socket ->
+        synchronized(LOCK) { openSocket().use { socket ->
             socket.broadcast = true
             repeat(2) {
                 for (target in targets) {
@@ -93,7 +94,7 @@ class MarstekClient(
                     found[ip] = Device(model, result.optString("ver"), ip, result.optString("ble_mac"))
                 }
             }
-        }
+        } }
         return found.values.toList()
     }
 
@@ -119,6 +120,7 @@ class MarstekClient(
     }
 
     companion object {
+        private val LOCK = Any()
         const val DEFAULT_PORT = 30000
     }
 }

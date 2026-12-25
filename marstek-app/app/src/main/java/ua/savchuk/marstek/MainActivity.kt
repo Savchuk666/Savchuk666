@@ -51,6 +51,12 @@ class MainActivity : Activity() {
     private val unsupported = mutableSetOf<String>()
     private var demoStation: DemoStation? = null
 
+    var tuyaDevices: List<TuyaDevice>? = null
+    var tuyaError: String? = null
+    var tuyaLoading = false
+    /** Cloud calls get their own thread, so they never delay the station. */
+    private val cloud = Executors.newSingleThreadExecutor()
+
     private lateinit var content: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var nav: LinearLayout
@@ -74,6 +80,7 @@ class MainActivity : Activity() {
         snapshot.invertOngrid = prefs.getBoolean("invert", false)
         buildShell()
         render()
+        AutomationService.sync(this)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -97,6 +104,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         generation++
         io.shutdownNow()
+        cloud.shutdownNow()
         super.onDestroy()
     }
 
@@ -138,6 +146,8 @@ class MainActivity : Activity() {
         unsupported.clear()
         snapshot.clear()
         demoStation = null
+        tuyaDevices = null
+        tuyaError = null
         loadHistory()
         statusLine = if (configured) "Підключення…" else "Не підключено"
         render()
@@ -305,6 +315,36 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---- Smart home ----
+
+    fun tuyaTask(work: (SmartHome) -> Unit, done: () -> Unit) {
+        cloud.execute {
+            val error = try {
+                work(Home.smartHome(prefs) ?: throw IOException("Ключі Tuya не прочитано, введіть їх ще раз"))
+                null
+            } catch (e: IOException) {
+                e.message
+            } catch (e: org.json.JSONException) {
+                "Неочікувана відповідь Tuya"
+            }
+            main.post {
+                if (isDestroyed) return@post
+                tuyaError = error
+                tuyaLoading = false
+                if (error == null) done()
+                render()
+            }
+        }
+    }
+
+    fun loadDevices() {
+        tuyaLoading = true
+        tuyaError = null
+        render()
+        var list: List<TuyaDevice> = emptyList()
+        tuyaTask({ list = it.devices() }) { tuyaDevices = list }
+    }
+
     // ---- Export ----
 
     fun exportCsv() {
@@ -347,6 +387,8 @@ class MainActivity : Activity() {
         tab = index
         scroll.scrollTo(0, 0)
         render()
+        // The list is fetched once per visit of the app, to save the Tuya quota.
+        if (index == SMART && tuyaDevices == null && Home.configured(prefs)) loadDevices()
     }
 
     fun render() {
@@ -356,6 +398,7 @@ class MainActivity : Activity() {
             0 -> overview(content)
             1 -> analytics(content)
             2 -> control(content)
+            SMART -> smart(content)
             else -> device(content)
         }
         renderNav()
@@ -380,7 +423,8 @@ class MainActivity : Activity() {
         nav.removeAllViews()
         val items = listOf(
             "Огляд" to R.drawable.ic_home, "Аналітика" to R.drawable.ic_chart,
-            "Керування" to R.drawable.ic_control, "Пристрій" to R.drawable.ic_device,
+            "Керування" to R.drawable.ic_control, "Дім" to R.drawable.ic_smart,
+            "Пристрій" to R.drawable.ic_device,
         )
         items.forEachIndexed { i, (title, icon) ->
             val color = if (i == tab) ui.p.accent else ui.p.muted
@@ -403,6 +447,7 @@ class MainActivity : Activity() {
     }
 
     private companion object {
+        const val SMART = 3
         val FAST = listOf("ES.GetStatus", "ES.GetMode", "Bat.GetStatus", "EM.GetStatus", "PV.GetStatus")
         val SLOW = listOf(
             "Marstek.GetDevice", "Sys.GetInfo", "Energy.GetData", "Wifi.GetStatus",
